@@ -1381,6 +1381,7 @@ void CardsActivity::worker(int index) {
     std::string lastFree;
     int lastTemp = -1;
     unsigned wakeGen = 0;
+    bool connectionsDropped = false; // (closed once a sleep starts)
     for (;;) {
         bool asleep = false;
         {
@@ -1470,6 +1471,16 @@ void CardsActivity::worker(int index) {
             m_statusFresh = true;
         }
 
+        // Going to sleep: this thread's kept-alive connections (Nextendo, the
+        // picture sites) are closed first. Left open, a server's keep-alive or
+        // closing packet can wake the console from its sleep with Wi-Fi on (it
+        // then stays half awake: warm, the battery going down).
+        if (asleep && !connectionsDropped) {
+            threadDone();
+            connectionsDropped = true;
+        } else if (!asleep) {
+            connectionsDropped = false;
+        }
         Job job;
         std::string key;
         bool haveJob = false;
@@ -1486,12 +1497,24 @@ void CardsActivity::worker(int index) {
                 job = std::move(m_jobs.front());
                 m_jobs.pop_front();
                 haveJob = true;
+                connectionsDropped = false; // (asleep, its connections are closed again after it)
                 key = m_key; // (Settings > Pictures can change it: copied under the lock)
             }
         }
         if (!haveJob) { // pictures first; Nextendo's players every 3 minutes, when they're shown and awake
             if (index == 0 && m_netUp && !asleep && m_wantPlayers.load() && now >= countsAt) {
                 countsAt = now + 180000; // (a connection each time: every 3 minutes is plenty)
+                // Not while the console has no internet (just woken, Wi-Fi still
+                // coming back, or no access point): every one of its eight
+                // requests failed then (net.log full of "couldn't resolve").
+                NifmInternetConnectionType type{};
+                u32 strength = 0;
+                NifmInternetConnectionStatus status{};
+                if (R_FAILED(nifmGetInternetConnectionStatus(&type, &strength, &status))
+                    || status != NifmInternetConnectionStatus_Connected) {
+                    countsAt = now + 30000;
+                    continue;
+                }
                 std::map<std::uint64_t, int> counts;
                 const bool nextendo = nextendoOnline(counts); // (each game's own count, on its card)
                 const int linksol = linksolOnline();          // (everyone online: the top bar)
