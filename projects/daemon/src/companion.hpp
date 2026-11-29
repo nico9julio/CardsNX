@@ -11,6 +11,7 @@
 #include "presence.hpp"
 #include "remote.hpp"
 #include <switube/ipc_protocol.h>
+#include <switchu/sleep_network_policy.hpp>
 
 #include <switchu/achievements.hpp>
 #include <switchu/control_cache.hpp>
@@ -711,7 +712,7 @@ inline void threadFunc(void*) {
     auto now = []() { return armTicksToNs(armGetSystemTick()) / 1'000'000ULL; };
     while (g_run.load()) {
         try {
-            if (g_asleep.load()) {
+            if (!switchu::sleep_network::keepConnection(g_asleep.load())) {
                 // The relay closed for the sleep: the state sent every 25 s and the relay's
                 // own traffic can wake the console from its sleep with Wi-Fi on (warm, the battery
                 // going down). The phone sees it offline until the wake, then it's back at once.
