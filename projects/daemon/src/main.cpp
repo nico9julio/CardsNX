@@ -2589,15 +2589,18 @@ static bool handleAction(daemon::SystemAction& action) {
         }
 
         case daemon::SystemActionType::ResumeApplication: {
-            switchu::FileLog::log("[action] resume: calling app::resume()");
+            // refocus(), not resume(): after a wake through the lock screen the session can still
+            // say the game is in front while the system left the foreground with HOME; resume()
+            // then asked nothing and the game came back frozen, out of focus (#107 test, lock on).
+            switchu::FileLog::log("[action] resume: calling app::refocus()");
             diag::begin("APP", "Game resume BEGIN");
-            Result rc = diag::end("APP", "Game resume END", daemon::app::resume());
+            Result rc = diag::end("APP", "Game resume END", daemon::app::refocus());
             diag::stage.store("daemon main loop");
             if (R_SUCCEEDED(rc)) {
                 g_systemHasForeground = false;
                 startHomebrewPlayClock();
             }
-            switchu::FileLog::log("[action] resume: app::resume() -> 0x%X", rc);
+            switchu::FileLog::log("[action] resume: app::refocus() -> 0x%X", rc);
             recordOperationResult(action.requestId, smi::SystemMessage::ResumeApplication,
                                   rc, daemon::app::suspendedTitleId());
             if (R_FAILED(rc)) {
