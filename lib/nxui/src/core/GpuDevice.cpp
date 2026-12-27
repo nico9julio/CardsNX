@@ -3,10 +3,11 @@
 #include <cstring>
 #include <array>
 #include <cstdarg>
+#include <cstddef>
 #include <malloc.h>
-#include <unistd.h>
 
 extern "C" char* fake_heap_end;
+extern "C" void* sbrk(std::ptrdiff_t); // (newlib's; unistd.h hides it in strict C++)
 
 namespace nxui {
 
