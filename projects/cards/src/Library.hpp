@@ -12,6 +12,7 @@ namespace cards {
 
 // HOME started CardsNX this many times without it running a moment (see menu/src/main.cpp).
 inline constexpr const char* kCardsStarting = "sdmc:/config/CardsNX/cards_starting";
+inline constexpr const char* kBootTries = "sdmc:/config/CardsNX/boot-tries"; // (the HOME daemon counts console starts here; HOME running takes it away: rescueIfStuck)
 // After a start that crashed, a safe one: no music, nothing online, plain glass, English, no
 // .nro scan, so what breaks on some consoles can't stop HOME. The file keeps the rest of this
 // boot's starts safe too (one crash each time back from a game would be worse).

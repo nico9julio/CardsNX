@@ -3,8 +3,32 @@
 #include <cstring>
 #include <array>
 #include <cstdarg>
+#include <malloc.h>
+#include <unistd.h>
+
+extern "C" char* fake_heap_end;
 
 namespace nxui {
+
+namespace {
+// deko3d takes every memory block from malloc, and in a release build a block it can't get ends
+// the program (2359-0003: deko3d's OutOfMemory, seen with 100+ games' pictures, 2026-12-23). The
+// process's free memory (svcGetInfo) doesn't say it: the heap is taken from that at start. What
+// malloc can still hand out is the free space inside the heap plus the part it hasn't grown into;
+// 16 MiB of it stay for everything else that allocates meanwhile.
+bool heapRoomFor(u64 size, const char* what) {
+    constexpr u64 kKeep = 16ull << 20;
+    const struct mallinfo mi = mallinfo();
+    char* top = static_cast<char*>(sbrk(0));
+    const u64 untouched = top != reinterpret_cast<char*>(-1) && fake_heap_end > top
+                              ? static_cast<u64>(fake_heap_end - top) : 0;
+    const u64 room = untouched + static_cast<u64>(mi.fordblks);
+    if (room >= size + kKeep) return true;
+    GpuDevice::logGpu("[GpuDevice] refusing %llu bytes for %s: the heap has %llu left",
+                      static_cast<unsigned long long>(size), what, static_cast<unsigned long long>(room));
+    return false;
+}
+} // namespace
 
 void GpuDevice::logGpu(const char* fmt, ...) {
     char buf[256];
@@ -204,6 +228,7 @@ bool GpuDevice::prepareFramebufferReadback() {
     if (!m_dev) return false;
     if (!m_readStaging) {
         const uint32_t bytes = static_cast<uint32_t>(FB_WIDTH) * static_cast<uint32_t>(FB_HEIGHT) * 4u;
+        if (!heapRoomFor(bytes, "a screen capture")) return false;
         // CPU-cached: the 3.6 MB is read back by the CPU (and written to the SD
         // card) after every capture. Read from uncached memory that took ~5 s,
         // and launching a game or a sidebar app waited for it.
@@ -220,6 +245,7 @@ bool GpuDevice::prepareFramebufferReadback() {
             .initialize(layout);
         const uint32_t imgSize =
             (static_cast<uint32_t>(layout.getSize()) + kGpuAlign - 1) & ~(kGpuAlign - 1);
+        if (!heapRoomFor(imgSize, "a screen capture")) return false;
         m_readImageMem = dk::MemBlockMaker{m_dev, imgSize}
             .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
             .create();
@@ -312,7 +338,7 @@ bool GpuDevice::copyFramebuffer(dk::UniqueMemBlock& staging, int& outW, int& out
     const uint32_t stagingSize = (byteSize + kGpuAlign - 1) & ~(kGpuAlign - 1);
     // MemBlockMaker::create() returns a plain handle; only UniqueMemBlock frees it.
     // A caller's block that's already there (readFramebufferPixels) is reused.
-    if (!staging)
+    if (!staging && heapRoomFor(stagingSize, "a screen copy"))
         staging = dk::MemBlockMaker{m_dev, stagingSize}
             .setFlags(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
             .create();
@@ -334,9 +360,10 @@ bool GpuDevice::copyFramebuffer(dk::UniqueMemBlock& staging, int& outW, int& out
             .initialize(layout);
         const uint32_t imgSize =
             (static_cast<uint32_t>(layout.getSize()) + kGpuAlign - 1) & ~(kGpuAlign - 1);
-        tempImageMem = dk::MemBlockMaker{m_dev, imgSize}
-            .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
-            .create();
+        if (heapRoomFor(imgSize, "a screen copy"))
+            tempImageMem = dk::MemBlockMaker{m_dev, imgSize}
+                .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
+                .create();
         if (!tempImageMem)
             return false;
         tempImage.initialize(layout, tempImageMem, 0);
@@ -422,6 +449,7 @@ dk::UniqueMemBlock GpuDevice::allocImageMemory(uint32_t size) {
             return {};
         }
     }
+    if (!heapRoomFor(size, "a picture")) return {};
     auto blk = dk::MemBlockMaker{m_dev, size}
         .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
         .create();
@@ -495,6 +523,7 @@ GpuDevice::ImageAlloc GpuDevice::allocImageFromPool(uint32_t size, uint32_t alig
     // Allocate a new chunk
     uint32_t chunkSize = std::max(kImageChunkSize, size);
     chunkSize = (chunkSize + kGpuAlign - 1) & ~(kGpuAlign - 1);
+    if (!heapRoomFor(chunkSize, "pictures")) return {};
     auto blk = dk::MemBlockMaker{m_dev, chunkSize}
         .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
         .create();
@@ -591,6 +620,7 @@ bool GpuDevice::uploadTexture(dk::Image& dst, const void* pixels, uint32_t size,
         srcGpu = m_stagingPool.block.getGpuAddr() + index * slotStaging;
     } else {
         uint32_t allocSize = (size + kGpuAlign - 1) & ~(kGpuAlign - 1);
+        if (!heapRoomFor(allocSize, "a picture's upload")) return false;
         slot.staging = dk::MemBlockMaker{m_dev, allocSize}
             .setFlags(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
             .create();

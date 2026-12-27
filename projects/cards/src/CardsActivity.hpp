@@ -57,6 +57,11 @@ public:
     explicit CardsActivity(std::uint64_t suspendedId = 0, bool appRunning = false, bool atBoot = true,
                            bool fromApplet = false);
     void setWakeStart(bool wake) { m_wakeStart = wake; }
+    // Back from a game: when HOME was pressed, the game let go and the daemon asked for the menu
+    // (system ticks from the daemon; 0 when this start wasn't from HOME), for the perf log.
+    void setHomeTicks(std::uint64_t press, std::uint64_t foreground, std::uint64_t launch, std::uint64_t process) {
+        m_homeTicks[0] = press; m_homeTicks[1] = foreground; m_homeTicks[2] = launch; m_homeTicks[3] = process;
+    }
     bool onCreate() override;
 #ifdef SWITCHU_MENU
     bool presentInitialFrame(nxui::Renderer& ren) override;
@@ -1135,6 +1140,7 @@ private:
     std::string m_perfOut; // waiting for worker 1 to write it (under m_mu)
     std::vector<std::array<std::string, 3>> m_notifyOut; // notifications for worker 1 to save (under m_mu)
     std::uint64_t m_perfCreateTick = 0, m_perfLastTick = 0;
+    std::uint64_t m_homeTicks[4] = {}; // (setHomeTicks)
     float m_perfPumpMs = 0.f, m_perfArtMs = 0.f, m_perfDiscordMs = 0.f, m_perfUpdateMs = 0.f, m_perfDrawMs = 0.f;
     int m_perfUploads = 0, m_perfFrames = 0, m_perfSlow = 0, m_perfVerySlow = 0;
     // The longest step of the last update (perfMark between steps), and the

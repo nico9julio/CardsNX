@@ -3415,8 +3415,46 @@ static void moveOldFolders() {
     }
 }
 
+// Never stuck: each console start counts one here, and CardsNX takes it away once it has run
+// (kBootTries in projects/cards/src/Library.hpp). Two starts in a row it never got through, and
+// this third one puts Nintendo's HOME menu back the way NXToggle's "off" does (so NXToggle turns
+// CardsNX on again), leaves a note for NXToggle to show, and restarts the console.
+static void rescueIfStuck() {
+    constexpr const char* kTries = "sdmc:/config/CardsNX/boot-tries";
+    int tries = 0;
+    { std::ifstream in(kTries); in >> tries; }
+    std::error_code ec;
+    if (tries < 2) {
+        std::filesystem::create_directories("sdmc:/config/CardsNX", ec);
+        std::ofstream(kTries, std::ios::trunc) << tries + 1;
+        fsdevCommitDevice("sdmc");
+        return;
+    }
+    std::filesystem::remove(kTries, ec);
+    ec.clear();
+    std::filesystem::rename("sdmc:/atmosphere/contents/0100000000001000/exefs.nsp",
+                            "sdmc:/atmosphere/contents/0100000000001000/exefs.nsp.disabled", ec);
+    if (ec) { // (held open: move the folder aside instead, as NXToggle does)
+        ec.clear();
+        std::filesystem::rename("sdmc:/atmosphere/contents/0100000000001000",
+                                "sdmc:/atmosphere/contents/0100000000001000-homenx-off", ec);
+    }
+    std::ofstream("sdmc:/config/CardsNX/rescued", std::ios::trunc) << tries;
+    fsdevCommitDevice("sdmc");
+    switchu::FileLog::logCommit("[daemon] CardsNX didn't start %d times in a row: Nintendo's HOME is back (%s); restarting",
+                                tries, ec ? "rename failed" : "ok");
+    if (ec) return; // (nothing changed: carry on, the counter starts again)
+    Result rc = spsmInitialize();
+    if (R_SUCCEEDED(rc)) {
+        spsmShutdown(true);
+        spsmExit();
+    }
+    if (R_SUCCEEDED(bpcInitialize())) bpcRebootSystem(); // (spsm refused)
+}
+
 int main(int argc, char* argv[]) {
     switchu::FileLog::log("[daemon] main() entry");
+    rescueIfStuck();
     moveOldFolders();
     auto& lifecycle = daemon::lifecycle::manager();
     lifecycle.transition(daemon::lifecycle::Component::Daemon,

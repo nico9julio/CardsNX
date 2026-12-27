@@ -559,6 +559,7 @@ int main(int argc, char* argv[]) {
                 startMode == switchu::smi::MenuStartMode::StartupBoot,
                 startMode == switchu::smi::MenuStartMode::AppletReturn);
             activity->setWakeStart(startMode == switchu::smi::MenuStartMode::WakeUp);
+            activity->setHomeTicks(sysStatus.home_tick, sysStatus.foreground_tick, sysStatus.menu_launch_tick, g_homenxStartTick);
             app.setActivity(std::move(activity));
         }
         else if (startupConfig.tutorialCompleted || startMode == switchu::smi::MenuStartMode::WakeUp)
@@ -573,6 +574,10 @@ int main(int argc, char* argv[]) {
                 DisplayModeHook display{app, prefer1080p};
                 AppletHookCookie displayHook{};
                 appletHook(&displayHook, onDisplayMode, &display);
+                if (!useCards) { // HomeNX's HOME got this far: this console start is through (CardsNX says so once it has run)
+                    std::error_code bootEc;
+                    std::filesystem::remove(cards::kBootTries, bootEc);
+                }
                 app.run();
                 appletUnhook(&displayHook);
             } else {

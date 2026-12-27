@@ -459,7 +459,11 @@ void ManagerActivity::refreshPresentation() {
         m_detailLabel->setText(tr("manager.install_hint", "Install it on the right: NXToggle gets the newest build from GitHub."));
         m_noticeLabel->setText("");
     } else {
-        m_detailLabel->setText(runtimeEnabled
+        std::error_code rescuedEc;
+        const bool rescued = !runtimeEnabled && std::filesystem::exists("sdmc:/config/CardsNX/rescued", rescuedEc);
+        m_detailLabel->setText(rescued
+            ? tr("manager.rescued_detail", "CardsNX didn't start twice in a row, so Nintendo's HOME menu came back by itself. Turn CardsNX on again here when you're ready.")
+            : runtimeEnabled
             ? tr("manager.enabled_detail", "The HomeNX HOME menu is configured for this boot.")
             : tr("manager.disabled_detail", "The original Nintendo HOME menu is configured for this boot."));
         m_noticeLabel->setText("");
@@ -768,7 +772,11 @@ void ManagerActivity::performPendingToggle() {
     m_loading = false;
     m_snapshot = result.snapshot;
     if (result.success) {
-        if (m_pendingTargetEnabled) useCardsAsHome();
+        if (m_pendingTargetEnabled) {
+            useCardsAsHome();
+            std::error_code ec;
+            std::filesystem::remove("sdmc:/config/CardsNX/rescued", ec); // (the daemon's rescue note, said)
+        }
         m_restartRequired = true;
         m_errorMessage.clear();
     } else {

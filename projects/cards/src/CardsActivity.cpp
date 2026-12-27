@@ -1094,7 +1094,7 @@ bool CardsActivity::onCreate() {
 #ifdef SWITCHU_MENU
     if (switchu::lock_screen::startLocked(m_atBoot, m_wakeStart, m_settings.lockScreen)) {
         lock();
-        if (m_wakeStart) m_lockIn = 1.f; // the first wake frame must fully cover HOME
+        if (m_wakeStart || m_atBoot) m_lockIn = 1.f; // the first frame at a wake or a console start must fully cover HOME
     }
     if (m_settings.sheetBack >= 0) { // Nintendo's screen was opened in Settings: back there, not on the cards
         if (m_fromApplet) {
@@ -4370,6 +4370,10 @@ void CardsActivity::drawLock(nxui::Renderer& r) {
     } else if (m_lockTex && m_lockTex->valid()) { // custom wallpaper when no game's hero is ready
         drawCover(r, m_lockTex.get(), screen, 0.f, kWhite.withAlpha(a));
         r.drawGradientRect(screen, nxui::Color(0.f, 0.f, 0.f, 0.18f * a), nxui::Color(0.f, 0.f, 0.f, 0.45f * a));
+    } else if (!m_lockPicture.empty() && m_lockTexFor == m_lockPicture && m_lockJob.valid()) {
+        // Its picture is still being read (the first frames after a start or a wake): dark until
+        // it's there, not HOME showing through first.
+        r.drawRect(screen, nxui::Color(0.02f, 0.02f, 0.04f, a));
     } else {
         frost(r, screen, 0.f, nxui::Color(0.03f, 0.04f, 0.07f, 0.5f * a));
         r.drawGradientRect(screen, nxui::Color(0.f, 0.f, 0.f, 0.10f * a), nxui::Color(0.f, 0.f, 0.f, 0.55f * a));
@@ -11317,6 +11321,7 @@ void CardsActivity::onUpdate(float dt) {
         m_startedOk = true;
         std::error_code ec;
         std::filesystem::remove(kCardsStarting, ec);
+        std::filesystem::remove(kBootTries, ec); // (this console start got through: the daemon's rescue counter)
         startLogEnd();
         if (g_safeStart && !std::filesystem::exists(kCardsSafe, ec)) { // (said once a boot)
             std::ofstream(kCardsSafe) << '1';
@@ -11429,6 +11434,18 @@ void CardsActivity::onUpdate(float dt) {
         char line[64];
         std::snprintf(line, sizeof(line), "first frame at %.0f ms", ticksMs(frameTick - m_perfCreateTick));
         perfLine(line);
+#ifdef SWITCHU_MENU
+        const std::uint64_t press = m_homeTicks[0];
+        if (press != 0 && press < frameTick && ticksMs(frameTick - press) < 60000.f) { // (where a HOME press's time goes)
+            auto at = [press](std::uint64_t t) { return t > press ? ticksMs(t - press) : -1.f; };
+            char home[220];
+            std::snprintf(home, sizeof(home),
+                          "HOME press: the game let go at %.0f ms, the daemon asked for HOME at %.0f, "
+                          "HOME's process began at %.0f, this screen was made at %.0f, first frame at %.0f ms",
+                          at(m_homeTicks[1]), at(m_homeTicks[2]), at(m_homeTicks[3]), at(m_perfCreateTick), at(frameTick));
+            perfLine(home);
+        }
+#endif
     }
     m_perfLastTick = frameTick;
     m_perfMarkTick = frameTick;

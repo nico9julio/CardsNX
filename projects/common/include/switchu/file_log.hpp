@@ -35,6 +35,7 @@ public:
 
             char path[256];
             log_detail::build_current_log_path(path, sizeof(path), LOG_DIR, tag, LOG_EXTENSION);
+            self.m_path = path;
             self.m_file.open(path, canTruncateMode(can_truncate));
             if (self.m_file.is_open()) {
                 char timestamp[32];
@@ -143,6 +144,8 @@ private:
 
             {
                 std::lock_guard<std::mutex> fileLock(self.m_fileMutex);
+                if (!self.m_file.is_open() && !self.m_path.empty())
+                    self.m_file.open(self.m_path, std::ios::out | std::ios::app);
                 if (self.m_file.is_open()) {
                     if (droppedLines)
                         self.m_file << "[log] dropped " << droppedLines
@@ -150,6 +153,9 @@ private:
                     for (const auto& line : batch)
                         self.m_file << line << '\n';
                     self.m_file.flush();
+                    // Closed between writes: a file one process has open can't be read by another,
+                    // so CardsNX's bug report never had the daemon's log (2026-12-27).
+                    self.m_file.close();
                 }
             }
             batch.clear();
@@ -179,6 +185,9 @@ private:
     }
 
     static void close_current_file(FileLog& self) {
+        if (!self.m_file.is_open() && !self.m_path.empty())
+            self.m_file.open(self.m_path, std::ios::out | std::ios::app);
+        self.m_path.clear();
         if (!self.m_file.is_open())
             return;
 
@@ -199,6 +208,7 @@ private:
     bool m_writerBusy = false;
     size_t m_droppedLines = 0;
     std::ofstream m_file;
+    std::string m_path; // (the file is opened for each write: writer_loop)
 };
 
 }
