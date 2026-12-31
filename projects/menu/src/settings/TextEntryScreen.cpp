@@ -28,6 +28,224 @@ int countCodepoints(const std::string& text) {
     return count;
 }
 
+std::size_t clampCursor(const std::string& text, std::size_t pos) {
+    if (pos >= text.size()) return text.size();
+    while (pos > 0 && (static_cast<unsigned char>(text[pos]) & 0xC0u) == 0x80u)
+        --pos;
+    return pos;
+}
+
+std::size_t prevCodepointOffset(const std::string& text, std::size_t pos) {
+    pos = clampCursor(text, pos);
+    if (pos == 0) return 0;
+    std::size_t prev = pos - 1;
+    while (prev > 0 && (static_cast<unsigned char>(text[prev]) & 0xC0u) == 0x80u)
+        --prev;
+    return prev;
+}
+
+std::size_t nextCodepointOffset(const std::string& text, std::size_t pos) {
+    pos = clampCursor(text, pos);
+    if (pos >= text.size()) return text.size();
+    const std::size_t step = static_cast<std::size_t>(
+        sequenceLength(static_cast<unsigned char>(text[pos])));
+    return std::min(text.size(), pos + step);
+}
+
+int codepointsBefore(const std::string& text, std::size_t bytePos) {
+    const std::size_t limit = clampCursor(text, bytePos);
+    int count = 0;
+    for (std::size_t i = 0; i < limit;) {
+        i += static_cast<std::size_t>(sequenceLength(static_cast<unsigned char>(text[i])));
+        ++count;
+    }
+    return count;
+}
+
+#ifdef __SWITCH__
+// USB HID keyboard usage codes matching HidKeyboardKey / HidKeyboardModifier.
+constexpr std::uint64_t kModShift    = (1ULL << 1);
+constexpr std::uint64_t kModRightAlt = (1ULL << 3);
+constexpr std::uint64_t kModCapsLock = (1ULL << 8);
+
+constexpr std::uint8_t kKeyReturn       = 40;
+constexpr std::uint8_t kKeyEscape       = 41;
+constexpr std::uint8_t kKeyBackspace    = 42;
+constexpr std::uint8_t kKeyTab          = 43;
+constexpr std::uint8_t kKeySpace        = 44;
+constexpr std::uint8_t kKeyCapsLock     = 57;
+constexpr std::uint8_t kKeyHome         = 74;
+constexpr std::uint8_t kKeyDelete       = 76;
+constexpr std::uint8_t kKeyEnd          = 77;
+constexpr std::uint8_t kKeyRightArrow   = 79;
+constexpr std::uint8_t kKeyLeftArrow    = 80;
+constexpr std::uint8_t kKeyNumPadEnter  = 88;
+constexpr std::uint8_t kKeyDummyCalc    = 251; // sys-botbase / SwitchNetKeyboard dummy transition key
+
+bool kbdKeyIsDown(const HidKeyboardState& st, std::uint8_t key) {
+    return (st.keys[key >> 6] & (1ULL << (key & 63u))) != 0;
+}
+
+std::string applyDeadAccent(char accent, char base, bool upper) {
+    if (accent == '\'') {
+        switch (base) {
+            case 'a': return upper ? "Á" : "á";
+            case 'e': return upper ? "É" : "é";
+            case 'i': return upper ? "Í" : "í";
+            case 'o': return upper ? "Ó" : "ó";
+            case 'u': return upper ? "Ú" : "ú";
+            default: break;
+        }
+    } else if (accent == '"') {
+        switch (base) {
+            case 'a': return upper ? "Ä" : "ä";
+            case 'e': return upper ? "Ë" : "ë";
+            case 'i': return upper ? "Ï" : "ï";
+            case 'o': return upper ? "Ö" : "ö";
+            case 'u': return upper ? "Ü" : "ü";
+            default: break;
+        }
+    } else if (accent == '`') {
+        switch (base) {
+            case 'a': return upper ? "À" : "à";
+            case 'e': return upper ? "È" : "è";
+            case 'i': return upper ? "Ì" : "ì";
+            case 'o': return upper ? "Ò" : "ò";
+            case 'u': return upper ? "Ù" : "ù";
+            default: break;
+        }
+    } else if (accent == '^') {
+        switch (base) {
+            case 'a': return upper ? "Â" : "â";
+            case 'e': return upper ? "Ê" : "ê";
+            case 'i': return upper ? "Î" : "î";
+            case 'o': return upper ? "Ô" : "ô";
+            case 'u': return upper ? "Û" : "û";
+            default: break;
+        }
+    }
+    std::string out;
+    if (accent == '\'') out = "´";
+    else if (accent == '"') out = "¨";
+    else out.push_back(accent);
+    out.push_back(upper ? static_cast<char>(base - 'a' + 'A') : base);
+    return out;
+}
+
+std::string flushDeadAccent(char& deadAccent) {
+    const char acc = deadAccent;
+    deadAccent = 0;
+    if (acc == '\'') return "´";
+    if (acc == '"') return "¨";
+    if (acc != 0) return std::string(1, acc);
+    return {};
+}
+
+std::string translateHidKeyToUtf8(std::uint8_t hidKey, std::uint64_t modifiers,
+                                  bool spanishLayout, char& deadAccent) {
+    const bool shift = (modifiers & kModShift) != 0;
+    const bool caps  = (modifiers & kModCapsLock) != 0;
+    const bool ralt  = (modifiers & kModRightAlt) != 0;
+    const bool upper = shift ^ caps;
+
+    if (hidKey == kKeySpace) {
+        if (deadAccent != 0)
+            return flushDeadAccent(deadAccent);
+        return " ";
+    }
+
+    // Letters A-Z (HID 4..29)
+    if (hidKey >= 4 && hidKey <= 29) {
+        if (spanishLayout && ralt && hidKey == 8) { // AltGr+E
+            std::string pre = deadAccent ? flushDeadAccent(deadAccent) : std::string{};
+            return pre + "€";
+        }
+        const char base = static_cast<char>('a' + (hidKey - 4));
+        if (deadAccent != 0) {
+            const char acc = deadAccent;
+            deadAccent = 0;
+            return applyDeadAccent(acc, base, upper);
+        }
+        return std::string(1, static_cast<char>(upper ? ('A' + (hidKey - 4)) : base));
+    }
+
+    // NumPad digits & operators
+    if (hidKey >= 89 && hidKey <= 97) return std::string(1, static_cast<char>('1' + (hidKey - 89)));
+    if (hidKey == 98) return "0";
+    if (hidKey == 84) return "/";
+    if (hidKey == 85) return "*";
+    if (hidKey == 86) return "-";
+    if (hidKey == 87) return "+";
+    if (hidKey == 99) return ".";
+
+    std::string out;
+    auto flushIfPending = [&]() {
+        if (deadAccent != 0) out += flushDeadAccent(deadAccent);
+    };
+
+    if (spanishLayout) {
+        if (hidKey >= 30 && hidKey <= 39) {
+            static constexpr const char* kNormal[10] = {"1","2","3","4","5","6","7","8","9","0"};
+            static constexpr const char* kShift[10]  = {"!","\"","·","$","%","&","/","(",")","="};
+            static constexpr const char* kAltGr[10]  = {"|","@","#","~","","","","","",""};
+            const int idx = hidKey - 30;
+            flushIfPending();
+            if (ralt && kAltGr[idx][0] != '\0') return out + kAltGr[idx];
+            return out + (shift ? kShift[idx] : kNormal[idx]);
+        }
+        switch (hidKey) {
+            case 45: flushIfPending(); return out + (shift ? "?" : "'");
+            case 46: flushIfPending(); return out + (shift ? "¿" : "¡");
+            case 47: // dead ` / ^ or [
+                if (ralt) { flushIfPending(); return out + "["; }
+                if (deadAccent != 0) { std::string pre = flushDeadAccent(deadAccent); return pre + (shift ? "^" : "`"); }
+                deadAccent = shift ? '^' : '`';
+                return {};
+            case 48: flushIfPending(); return out + (ralt ? "]" : (shift ? "*" : "+"));
+            case 49:
+            case 50: flushIfPending(); return out + (ralt ? "}" : (shift ? "Ç" : "ç"));
+            case 51: flushIfPending(); return out + (shift ? "Ñ" : "ñ");
+            case 52: // dead ´ / ¨ or {
+                if (ralt) { flushIfPending(); return out + "{"; }
+                if (deadAccent != 0) { std::string pre = flushDeadAccent(deadAccent); return pre + (shift ? "¨" : "´"); }
+                deadAccent = shift ? '"' : '\'';
+                return {};
+            case 53: flushIfPending(); return out + (ralt ? "\\" : (shift ? "ª" : "º"));
+            case 54: flushIfPending(); return out + (shift ? ";" : ",");
+            case 55: flushIfPending(); return out + (shift ? ":" : ".");
+            case 56: flushIfPending(); return out + (shift ? "_" : "-");
+            case 100: flushIfPending(); return out + (shift ? ">" : "<");
+            default: return {};
+        }
+    }
+
+    // US QWERTY
+    deadAccent = 0;
+    if (hidKey >= 30 && hidKey <= 39) {
+        static constexpr const char* kNormal[10] = {"1","2","3","4","5","6","7","8","9","0"};
+        static constexpr const char* kShift[10]  = {"!","@","#","$","%","^","&","*","(",")"};
+        const int idx = hidKey - 30;
+        return shift ? kShift[idx] : kNormal[idx];
+    }
+    switch (hidKey) {
+        case 45: return shift ? "_" : "-";
+        case 46: return shift ? "+" : "=";
+        case 47: return shift ? "{" : "[";
+        case 48: return shift ? "}" : "]";
+        case 49:
+        case 50: return shift ? "|" : "\\";
+        case 51: return shift ? ":" : ";";
+        case 52: return shift ? "\"" : "'";
+        case 53: return shift ? "~" : "`";
+        case 54: return shift ? "<" : ",";
+        case 55: return shift ? ">" : ".";
+        case 56: return shift ? "?" : "/";
+        case 100: return shift ? "|" : "\\";
+        default: return {};
+    }
+}
+#endif // __SWITCH__
+
 } // namespace
 
 TextEntryScreen::TextEntryScreen() {
@@ -210,6 +428,8 @@ void TextEntryScreen::show(const Request& request) {
         std::fill(m_text.begin(), m_text.end(), '\0');
     m_request = request;
     m_text = request.initial;
+    m_cursor = m_text.size();
+    m_scrollX = 0.f;
     m_active = true;
     m_animatingOut = false;
     m_accepted = false;
@@ -221,10 +441,28 @@ void TextEntryScreen::show(const Request& request) {
     m_caretTime = 0.f;
     m_touchRow = m_touchColumn = -1;
     m_touchOnCancelChip = false;
+    m_touchOnField = false;
     m_waitingForTouchRelease = true;
     m_backspaceHeld = false;
     m_backspaceHoldTime = 0.f;
     m_backspaceRepeatLeft = 0.f;
+    m_cursorHoldDir = 0;
+    m_cursorHoldTime = 0.f;
+    m_cursorRepeatLeft = 0.f;
+#ifdef __SWITCH__
+    static bool s_kbdInit = false;
+    if (!s_kbdInit) {
+        hidInitializeKeyboard();
+        s_kbdInit = true;
+    }
+    m_prevKbdState = {};
+    m_kbdHasPrev = (hidGetKeyboardStates(&m_prevKbdState, 1) > 0);
+    m_repeatHidKey = 0;
+    m_repeatHidMods = 0;
+    m_repeatHoldTime = 0.f;
+    m_repeatTimer = 0.f;
+    m_deadAccent = 0;
+#endif
     m_alpha.setImmediate(0.f);
     m_alpha.set(1.f, 0.18f, nxui::Easing::outCubic);
     m_backdropReady = false;
@@ -236,7 +474,7 @@ void TextEntryScreen::show(const Request& request) {
         m_accessibilityCb(request.title + ". " +
             i18n.tr("text_entry.opened",
                     "On-screen keyboard. Directional pad to choose a key, A to type, "
-                    "X to erase, Plus to confirm, B to cancel."));
+                    "X to erase, ZL and ZR to move the cursor, Plus to confirm, B to cancel."));
     }
 }
 
@@ -248,6 +486,12 @@ void TextEntryScreen::hide(bool accepted) {
     m_accepted = accepted;
     m_animatingOut = true;
     m_backspaceHeld = false;
+    m_cursorHoldDir = 0;
+    m_touchOnField = false;
+#ifdef __SWITCH__
+    m_repeatHidKey = 0;
+    m_deadAccent = 0;
+#endif
     if (m_closeSfxCb) m_closeSfxCb();
     m_alpha.set(0.f, 0.15f, nxui::Easing::outCubic);
     clearActions();
@@ -274,7 +518,22 @@ void TextEntryScreen::setupActions() {
     });
     addAction(static_cast<std::uint64_t>(nxui::Button::L), [this]() { togglePage(); });
     addAction(static_cast<std::uint64_t>(nxui::Button::R), [this]() { togglePage(); });
+    addAction(static_cast<std::uint64_t>(nxui::Button::ZL), [this]() {
+        moveCursorLeft();
+        beginCursorHold(-1);
+    });
+    addAction(static_cast<std::uint64_t>(nxui::Button::ZR), [this]() {
+        moveCursorRight();
+        beginCursorHold(1);
+    });
     addAction(static_cast<std::uint64_t>(nxui::Button::Plus), [this]() { hide(true); });
+}
+
+nxui::Rect TextEntryScreen::fieldRect() const {
+    const Metrics m = metrics();
+    const nxui::Rect panel = rect();
+    return {panel.x + m.inset, panel.y + m.fieldTop,
+            panel.width - m.inset * 2.f, m.fieldHeight};
 }
 
 nxui::Rect TextEntryScreen::keyRect(int row, int column) const {
@@ -315,6 +574,33 @@ nxui::Rect TextEntryScreen::cancelChipRect() const {
     const Metrics m = metrics();
     const nxui::Rect panel = rect();
     return {panel.right() - m.inset - 110.f, panel.y + 18.f, 106.f, 40.f};
+}
+
+std::size_t TextEntryScreen::cursorIndexFromFieldX(float touchX) const {
+    if (!m_font || m_text.empty())
+        return 0;
+    const nxui::Rect field = fieldRect();
+    const float targetX = touchX - (field.x + kFieldPadX - m_scrollX);
+    if (targetX <= 0.f)
+        return 0;
+
+    std::size_t bestPos = 0;
+    float bestDist = targetX;
+    std::size_t pos = 0;
+    while (pos < m_text.size()) {
+        const std::size_t next = nextCodepointOffset(m_text, pos);
+        const std::string prefix = displayPrefix(next);
+        const float px = m_font->measure(prefix).x * kFieldScale;
+        const float dist = std::fabs(px - targetX);
+        if (dist <= bestDist) {
+            bestDist = dist;
+            bestPos = next;
+        }
+        if (px > targetX && dist > bestDist)
+            break;
+        pos = next;
+    }
+    return bestPos;
 }
 
 void TextEntryScreen::togglePage() {
@@ -418,13 +704,16 @@ void TextEntryScreen::pressKey(const Key& key) {
 void TextEntryScreen::appendText(const std::string& utf8) {
     if (utf8.empty())
         return;
-    if (textLength() >= std::max(1, m_request.maxLength)) {
+    const int addCount = countCodepoints(utf8);
+    if (textLength() + addCount > std::max(1, m_request.maxLength)) {
         if (m_accessibilityCb)
             m_accessibilityCb(nxui::I18n::instance().tr("text_entry.full",
                                                         "Maximum length reached"));
         return;
     }
-    m_text += utf8;
+    m_cursor = clampCursor(m_text, m_cursor);
+    m_text.insert(m_cursor, utf8);
+    m_cursor += utf8.size();
     m_caretTime = 0.f;
     if (m_keySfxCb) m_keySfxCb();
 }
@@ -432,12 +721,68 @@ void TextEntryScreen::appendText(const std::string& utf8) {
 void TextEntryScreen::backspace() {
     if (!m_active || m_animatingOut || m_text.empty())
         return;
-    std::size_t cut = m_text.size() - 1;
-    while (cut > 0 && (static_cast<unsigned char>(m_text[cut]) & 0xC0u) == 0x80u)
-        --cut;
-    m_text.erase(cut);
+    m_cursor = clampCursor(m_text, m_cursor);
+    if (m_cursor == 0)
+        return;
+    const std::size_t cut = prevCodepointOffset(m_text, m_cursor);
+    m_text.erase(cut, m_cursor - cut);
+    m_cursor = cut;
     m_caretTime = 0.f;
     if (m_keySfxCb) m_keySfxCb();
+}
+
+void TextEntryScreen::deleteForward() {
+    if (!m_active || m_animatingOut || m_text.empty())
+        return;
+    m_cursor = clampCursor(m_text, m_cursor);
+    if (m_cursor >= m_text.size())
+        return;
+    const std::size_t end = nextCodepointOffset(m_text, m_cursor);
+    m_text.erase(m_cursor, end - m_cursor);
+    m_caretTime = 0.f;
+    if (m_keySfxCb) m_keySfxCb();
+}
+
+void TextEntryScreen::moveCursorLeft() {
+    if (!m_active || m_animatingOut)
+        return;
+    const std::size_t prev = prevCodepointOffset(m_text, m_cursor);
+    if (prev != m_cursor) {
+        m_cursor = prev;
+        m_caretTime = 0.f;
+        if (m_navigateSfxCb) m_navigateSfxCb();
+    }
+}
+
+void TextEntryScreen::moveCursorRight() {
+    if (!m_active || m_animatingOut)
+        return;
+    const std::size_t next = nextCodepointOffset(m_text, m_cursor);
+    if (next != m_cursor) {
+        m_cursor = next;
+        m_caretTime = 0.f;
+        if (m_navigateSfxCb) m_navigateSfxCb();
+    }
+}
+
+void TextEntryScreen::moveCursorHome() {
+    if (!m_active || m_animatingOut)
+        return;
+    if (m_cursor != 0) {
+        m_cursor = 0;
+        m_caretTime = 0.f;
+        if (m_navigateSfxCb) m_navigateSfxCb();
+    }
+}
+
+void TextEntryScreen::moveCursorEnd() {
+    if (!m_active || m_animatingOut)
+        return;
+    if (m_cursor != m_text.size()) {
+        m_cursor = m_text.size();
+        m_caretTime = 0.f;
+        if (m_navigateSfxCb) m_navigateSfxCb();
+    }
 }
 
 void TextEntryScreen::beginBackspaceHold() {
@@ -462,6 +807,133 @@ void TextEntryScreen::updateBackspaceHold(float dt, bool held) {
     m_backspaceRepeatLeft = std::max(0.04f, 0.10f - m_backspaceHoldTime * 0.01f);
 }
 
+void TextEntryScreen::beginCursorHold(int dir) {
+    m_cursorHoldDir = dir;
+    m_cursorHoldTime = 0.f;
+    m_cursorRepeatLeft = 0.32f;
+}
+
+void TextEntryScreen::updateCursorHold(float dt, bool held) {
+    if (m_cursorHoldDir == 0)
+        return;
+    if (!held) {
+        m_cursorHoldDir = 0;
+        return;
+    }
+    m_cursorHoldTime += dt;
+    m_cursorRepeatLeft -= dt;
+    if (m_cursorHoldTime < 0.32f || m_cursorRepeatLeft > 0.f)
+        return;
+    if (m_cursorHoldDir < 0) moveCursorLeft();
+    else moveCursorRight();
+    m_cursorRepeatLeft = 0.055f;
+}
+
+void TextEntryScreen::handleUsbKey(std::uint8_t hidKey, std::uint64_t modifiers, bool isRepeat) {
+#ifdef __SWITCH__
+    if (!m_active || m_animatingOut)
+        return;
+
+    switch (hidKey) {
+        case kKeyReturn:
+        case kKeyNumPadEnter:
+            if (!isRepeat) hide(true);
+            return;
+        case kKeyEscape:
+            if (!isRepeat) hide(false);
+            return;
+        case kKeyBackspace:
+            if (m_deadAccent != 0) {
+                m_deadAccent = 0;
+                return;
+            }
+            backspace();
+            return;
+        case kKeyDelete:
+            deleteForward();
+            return;
+        case kKeyLeftArrow:
+            moveCursorLeft();
+            return;
+        case kKeyRightArrow:
+            moveCursorRight();
+            return;
+        case kKeyHome:
+            moveCursorHome();
+            return;
+        case kKeyEnd:
+            moveCursorEnd();
+            return;
+        case kKeyTab:
+        case kKeyCapsLock:
+            return;
+        default:
+            break;
+    }
+
+    const bool spanish = nxui::I18n::instance().activeLanguageTag().rfind("es", 0) == 0;
+    const std::string utf8 = translateHidKeyToUtf8(hidKey, modifiers, spanish, m_deadAccent);
+    if (!utf8.empty())
+        appendText(utf8);
+#else
+    (void)hidKey;
+    (void)modifiers;
+    (void)isRepeat;
+#endif
+}
+
+void TextEntryScreen::pollUsbKeyboard(float dt) {
+#ifdef __SWITCH__
+    HidKeyboardState cur{};
+    if (hidGetKeyboardStates(&cur, 1) == 0)
+        return;
+
+    if (!m_kbdHasPrev) {
+        m_prevKbdState = cur;
+        m_kbdHasPrev = true;
+        return;
+    }
+
+    bool anyNewKey = false;
+    for (int k = 4; k <= 101; ++k) {
+        const std::uint8_t key = static_cast<std::uint8_t>(k);
+        if (key == kKeyDummyCalc)
+            continue;
+        const bool nowDown = kbdKeyIsDown(cur, key);
+        const bool wasDown = kbdKeyIsDown(m_prevKbdState, key);
+        if (nowDown && !wasDown) {
+            handleUsbKey(key, cur.modifiers, false);
+            if (!m_active || m_animatingOut) {
+                m_prevKbdState = cur;
+                return;
+            }
+            m_repeatHidKey = key;
+            m_repeatHidMods = cur.modifiers;
+            m_repeatHoldTime = 0.f;
+            m_repeatTimer = 0.40f;
+            anyNewKey = true;
+        }
+    }
+
+    if (!anyNewKey && m_repeatHidKey != 0) {
+        if (!kbdKeyIsDown(cur, m_repeatHidKey)) {
+            m_repeatHidKey = 0;
+        } else {
+            m_repeatHoldTime += dt;
+            m_repeatTimer -= dt;
+            if (m_repeatHoldTime >= 0.40f && m_repeatTimer <= 0.f) {
+                handleUsbKey(m_repeatHidKey, cur.modifiers, true);
+                m_repeatTimer = 0.05f;
+            }
+        }
+    }
+
+    m_prevKbdState = cur;
+#else
+    (void)dt;
+#endif
+}
+
 int TextEntryScreen::textLength() const {
     return countCodepoints(m_text);
 }
@@ -471,6 +943,18 @@ std::string TextEntryScreen::displayText() const {
         return m_text;
     std::string masked;
     const int count = textLength();
+    masked.reserve(static_cast<std::size_t>(count) * 3);
+    for (int i = 0; i < count; ++i)
+        masked += "•";
+    return masked;
+}
+
+std::string TextEntryScreen::displayPrefix(std::size_t bytePos) const {
+    const std::size_t pos = clampCursor(m_text, bytePos);
+    if (!m_request.password)
+        return m_text.substr(0, pos);
+    const int count = codepointsBefore(m_text, pos);
+    std::string masked;
     masked.reserve(static_cast<std::size_t>(count) * 3);
     for (int i = 0; i < count; ++i)
         masked += "•";
@@ -516,6 +1000,11 @@ void TextEntryScreen::handleTouch(nxui::Input& input) {
     }
     const auto& all = rows();
 
+    // Stop ZL/ZR cursor repeat when the matching shoulder button is released.
+    if ((m_cursorHoldDir < 0 && !input.isHeld(nxui::Button::ZL)) ||
+        (m_cursorHoldDir > 0 && !input.isHeld(nxui::Button::ZR)))
+        m_cursorHoldDir = 0;
+
     // Hold-to-repeat backspace from X or a held backspace key.
     bool touchBackspaceHeld = false;
     if (input.isTouching() && m_touchRow >= 0 && m_touchRow < static_cast<int>(all.size())) {
@@ -528,11 +1017,27 @@ void TextEntryScreen::handleTouch(nxui::Input& input) {
     if (!(input.isHeld(nxui::Button::X) || touchBackspaceHeld))
         m_backspaceHeld = false;
 
+    if (m_touchOnField && input.isTouching()) {
+        const std::size_t newPos = cursorIndexFromFieldX(input.touchX());
+        if (newPos != m_cursor) {
+            m_cursor = newPos;
+            m_caretTime = 0.f;
+        }
+    }
+
     if (input.touchDown()) {
         m_touchRow = m_touchColumn = -1;
         m_touchOnCancelChip = false;
+        m_touchOnField = false;
         if (cancelChipRect().contains(input.touchX(), input.touchY())) {
             m_touchOnCancelChip = true;
+            return;
+        }
+        if (fieldRect().contains(input.touchX(), input.touchY())) {
+            m_touchOnField = true;
+            m_cursor = cursorIndexFromFieldX(input.touchX());
+            m_caretTime = 0.f;
+            if (m_navigateSfxCb) m_navigateSfxCb();
             return;
         }
         for (int row = 0; row < static_cast<int>(all.size()); ++row) {
@@ -555,6 +1060,10 @@ void TextEntryScreen::handleTouch(nxui::Input& input) {
     }
 
     if (input.touchUp()) {
+        if (m_touchOnField) {
+            m_touchOnField = false;
+            return;
+        }
         if (m_touchOnCancelChip) {
             m_touchOnCancelChip = false;
             if (cancelChipRect().contains(input.touchX(), input.touchY()))
@@ -585,6 +1094,10 @@ void TextEntryScreen::onUpdate(float dt) {
     m_caretTime += dt;
     if (m_backspaceHeld)
         updateBackspaceHold(dt, true);
+    if (m_cursorHoldDir != 0)
+        updateCursorHold(dt, true);
+    if (m_active && !m_animatingOut)
+        pollUsbKeyboard(dt);
     setOpacity(m_alpha.value());
     if (m_animatingOut && m_alpha.value() <= 0.01f) {
         m_active = false;
@@ -597,6 +1110,7 @@ void TextEntryScreen::onUpdate(float dt) {
         if (m_request.password || m_request.sensitive) {
             std::fill(m_text.begin(), m_text.end(), '\0');
             m_text.clear();
+            m_cursor = 0;
         }
         DebugLog::log("[textentry] close accepted=%d length=%d hasAcceptCb=%d hasCancelCb=%d",
                       accepted, countCodepoints(value), (bool)accept, (bool)cancel);
@@ -653,8 +1167,7 @@ void TextEntryScreen::onContentRender(nxui::Renderer& ren) {
     };
     drawChip(cancelChipRect(), i18n.tr("button.cancel", "Cancel"));
 
-    const nxui::Rect field{panel.x + m.inset, panel.y + m.fieldTop,
-                           panel.width - m.inset * 2.f, m.fieldHeight};
+    const nxui::Rect field = fieldRect();
     ren.drawRoundedRect(field, m_theme->panelBase.withAlpha(0.40f * alpha), 14.f);
     ren.drawRoundedRectOutline(field, m_theme->panelBorder.withAlpha(0.42f * alpha), 14.f, 1.2f);
 
@@ -668,20 +1181,32 @@ void TextEntryScreen::onContentRender(nxui::Renderer& ren) {
                  m_smallFont, m_theme->textSecondary.withAlpha(0.70f * alpha), 0.64f);
 
     const std::string shown = displayText();
-    const float fieldScale = 0.84f;
+    const std::string prefix = displayPrefix(m_cursor);
     const nxui::Vec2 measured = m_font->measure(shown);
-    const float textX = field.x + 16.f;
-    const float textY = field.y + (field.height - measured.y * fieldScale) * 0.5f;
+    const float fullPx = measured.x * kFieldScale;
+    const float caretPx = m_font->measure(prefix).x * kFieldScale;
+    const float visibleW = std::max(40.f, field.width - counterWidth - 40.f);
+
+    if (caretPx < m_scrollX)
+        m_scrollX = caretPx;
+    else if (caretPx > m_scrollX + visibleW - 4.f)
+        m_scrollX = caretPx - visibleW + 4.f;
+    const float maxScroll = std::max(0.f, fullPx - visibleW + 8.f);
+    m_scrollX = std::clamp(m_scrollX, 0.f, maxScroll);
+
+    const float textX = field.x + kFieldPadX - m_scrollX;
+    const float textY = field.y + (field.height - measured.y * kFieldScale) * 0.5f;
+    const float clipX = field.x + 10.f;
+    const float clipW = visibleW + 10.f;
     if (!shown.empty()) {
-        ren.pushClipRect({field.x, field.y,
-                          field.width - counterWidth - 28.f, field.height});
+        ren.pushClipRect({clipX, field.y, clipW, field.height});
         ren.drawText(shown, {textX, textY}, m_font,
-                     m_theme->textPrimary.withAlpha(alpha), fieldScale);
+                     m_theme->textPrimary.withAlpha(alpha), kFieldScale);
         ren.popClipRect();
     }
     if (std::fmod(m_caretTime, 1.0f) < 0.55f) {
-        const float caretX = std::min(textX + measured.x * fieldScale + 2.f,
-                                      field.right() - counterWidth - 30.f);
+        const float caretX = std::clamp(textX + caretPx + 1.f,
+                                        clipX + 2.f, clipX + clipW - 4.f);
         ren.drawRect({caretX, field.y + 12.f, 2.f, field.height - 24.f},
                      m_theme->cursorNormal.withAlpha(0.92f * alpha));
     }
@@ -724,7 +1249,7 @@ void TextEntryScreen::onContentRender(nxui::Renderer& ren) {
     const float hintY = board.bottom() + 8.f;
     if (hintY + 20.f < panel.bottom() - 8.f) {
         const std::string hint = i18n.tr("text_entry.hint",
-            "A type · X erase · Y shift · L/R symbols · + OK · B cancel");
+            "A type · X erase · Y shift · L/R symbols · ZL/ZR cursor · + OK · B cancel");
         const nxui::Vec2 hintSize = m_smallFont->measure(hint);
         const float hintScale = 0.60f;
         ren.drawText(hint,

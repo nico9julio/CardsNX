@@ -6,6 +6,8 @@
 #include <nxui/core/Input.hpp>
 #include <nxui/Theme.hpp>
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -88,19 +90,31 @@ private:
     void applyPanelRect();
     Metrics metrics() const;
     const std::vector<std::vector<Key>>& rows() const;
+    nxui::Rect fieldRect() const;
     nxui::Rect keyRect(int row, int column) const;
     nxui::Rect cancelChipRect() const;
     nxui::Rect keyboardBoardRect() const;
+    std::size_t cursorIndexFromFieldX(float touchX) const;
     void moveSelection(int dx, int dy);
     void togglePage();
     void pressSelected();
     void pressKey(const Key& key);
     void appendText(const std::string& utf8);
     void backspace();
+    void deleteForward();
+    void moveCursorLeft();
+    void moveCursorRight();
+    void moveCursorHome();
+    void moveCursorEnd();
     void beginBackspaceHold();
     void updateBackspaceHold(float dt, bool held);
+    void beginCursorHold(int dir);
+    void updateCursorHold(float dt, bool held);
+    void pollUsbKeyboard(float dt);
+    void handleUsbKey(std::uint8_t hidKey, std::uint64_t modifiers, bool isRepeat);
     void announceSelection();
     std::string displayText() const;
+    std::string displayPrefix(std::size_t bytePos) const;
     std::string keyLabel(const Key& key) const;
     int textLength() const;
 
@@ -116,6 +130,8 @@ private:
 
     Request m_request;
     std::string m_text;
+    std::size_t m_cursor = 0; // UTF-8 byte offset within m_text
+    mutable float m_scrollX = 0.f;
     bool m_shift = false;
     bool m_shiftLock = false;
     int m_page = 0;          // 0 letters, 1 symbols and accented vowels
@@ -126,9 +142,23 @@ private:
     int m_touchColumn = -1;
     bool m_waitingForTouchRelease = false;
     bool m_touchOnCancelChip = false;
+    bool m_touchOnField = false;
     bool m_backspaceHeld = false;
     float m_backspaceHoldTime = 0.f;
     float m_backspaceRepeatLeft = 0.f;
+    int m_cursorHoldDir = 0;
+    float m_cursorHoldTime = 0.f;
+    float m_cursorRepeatLeft = 0.f;
+
+#ifdef __SWITCH__
+    HidKeyboardState m_prevKbdState{};
+    bool m_kbdHasPrev = false;
+    std::uint8_t m_repeatHidKey = 0;
+    std::uint64_t m_repeatHidMods = 0;
+    float m_repeatHoldTime = 0.f;
+    float m_repeatTimer = 0.f;
+    char m_deadAccent = 0;
+#endif
 
     std::vector<std::vector<Key>> m_letters;
     std::vector<std::vector<Key>> m_symbols;
@@ -141,4 +171,6 @@ private:
     StringCallback m_accessibilityCb;
 
     static constexpr int kColumns = 10;
+    static constexpr float kFieldScale = 0.84f;
+    static constexpr float kFieldPadX = 16.f;
 };
