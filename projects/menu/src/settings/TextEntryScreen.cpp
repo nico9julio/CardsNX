@@ -80,10 +80,22 @@ constexpr std::uint8_t kKeyEnd          = 77;
 constexpr std::uint8_t kKeyRightArrow   = 79;
 constexpr std::uint8_t kKeyLeftArrow    = 80;
 constexpr std::uint8_t kKeyNumPadEnter  = 88;
+constexpr std::uint8_t kKeyLeftShift    = 225;
+constexpr std::uint8_t kKeyRightShift   = 229;
+constexpr std::uint8_t kKeyRightAlt     = 230;
 constexpr std::uint8_t kKeyDummyCalc    = 251; // sys-botbase / SwitchNetKeyboard dummy transition key
 
 bool kbdKeyIsDown(const HidKeyboardState& st, std::uint8_t key) {
     return (st.keys[key >> 6] & (1ULL << (key & 63u))) != 0;
+}
+
+std::uint64_t effectiveKeyboardModifiers(const HidKeyboardState& st) {
+    std::uint64_t mods = st.modifiers;
+    if (kbdKeyIsDown(st, kKeyLeftShift) || kbdKeyIsDown(st, kKeyRightShift))
+        mods |= kModShift;
+    if (kbdKeyIsDown(st, kKeyRightAlt))
+        mods |= kModRightAlt;
+    return mods;
 }
 
 std::string applyDeadAccent(char accent, char base, bool upper) {
@@ -894,6 +906,7 @@ void TextEntryScreen::pollUsbKeyboard(float dt) {
         return;
     }
 
+    const std::uint64_t effectiveMods = effectiveKeyboardModifiers(cur);
     bool anyNewKey = false;
     for (int k = 4; k <= 101; ++k) {
         const std::uint8_t key = static_cast<std::uint8_t>(k);
@@ -902,13 +915,13 @@ void TextEntryScreen::pollUsbKeyboard(float dt) {
         const bool nowDown = kbdKeyIsDown(cur, key);
         const bool wasDown = kbdKeyIsDown(m_prevKbdState, key);
         if (nowDown && !wasDown) {
-            handleUsbKey(key, cur.modifiers, false);
+            handleUsbKey(key, effectiveMods, false);
             if (!m_active || m_animatingOut) {
                 m_prevKbdState = cur;
                 return;
             }
             m_repeatHidKey = key;
-            m_repeatHidMods = cur.modifiers;
+            m_repeatHidMods = effectiveMods;
             m_repeatHoldTime = 0.f;
             m_repeatTimer = 0.40f;
             anyNewKey = true;
@@ -922,7 +935,7 @@ void TextEntryScreen::pollUsbKeyboard(float dt) {
             m_repeatHoldTime += dt;
             m_repeatTimer -= dt;
             if (m_repeatHoldTime >= 0.40f && m_repeatTimer <= 0.f) {
-                handleUsbKey(m_repeatHidKey, cur.modifiers, true);
+                handleUsbKey(m_repeatHidKey, effectiveMods, true);
                 m_repeatTimer = 0.05f;
             }
         }
